@@ -6,13 +6,15 @@
   <title>Text From Shader</title>
 </head>
 <body>
+  <video id="cam" muted playsinline></video>
   <div class="ui">
     <input id="txt" maxlength="14" placeholder="Type anything" value="SHADER" autocomplete="off">
     <button data-shape="text">Text</button>
     <button data-shape="knot">Knot</button>
     <button data-shape="cube">Cube</button>
     <button data-shape="sphere">Sphere</button>
-    <button id="hand">Use my hand (webcam)</button>
+    <button id="hand">Use my hands (webcam)</button>
+    <button id="bg">Webcam background</button>
   </div>
   <p id="msg" class="msg">Swipe through the points with the mouse</p>
 </body>

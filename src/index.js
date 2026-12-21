@@ -10,7 +10,7 @@ const N = 20000
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100)
 camera.position.z = 9
-const renderer = new THREE.WebGLRenderer({ antialias: true })
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 renderer.setSize(innerWidth, innerHeight)
 document.body.appendChild(renderer.domElement)
@@ -97,8 +97,9 @@ morph(shapes.text())
 // World size of the z = 0 plane, to map screen and webcam coordinates onto it
 const plane = () => { const h = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.position.z; return [h * camera.aspect, h] }
 
-// Colliders: { x, y, vx, vy, r }
-const mouse = { x: 0, y: 0, vx: 0, vy: 0, r: 0.9, on: false }
+// Colliders are capsules { ax, ay, bx, by, r, vx, vy, vz, z }: hit-tested in x/y, and a hit also drags the
+// point towards the collider's depth z, so moving a hand towards or away from the screen moves the points with it.
+const mouse = { x: 0, y: 0, vx: 0, vy: 0, on: false }
 addEventListener('pointermove', (e) => {
   const [w, h] = plane()
   const x = (e.clientX / innerWidth - 0.5) * w, y = -(e.clientY / innerHeight - 0.5) * h
@@ -107,16 +108,41 @@ addEventListener('pointermove', (e) => {
 })
 document.documentElement.addEventListener('pointerleave', () => (mouse.on = false))
 
-// two hands x 21 joints; fingertips hit a little wider
-const hand = [...Array(42)].map((_, i) => ({ x: 0, y: 0, vx: 0, vy: 0, r: [4, 8, 12, 16, 20].includes(i % 21) ? 0.45 : 0.32 }))
-let live = []
-let handSeen = false
-const jointGeo = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(42 * 3), 3))
-const joints = new THREE.Points(jointGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.12, transparent: true, opacity: 0.6 }))
-joints.visible = false
+// Webcam: one stream for hand tracking and the optional background, drawn behind the transparent canvas
+let camPromise = null
+const camVideo = document.querySelector('#cam')
+const getCam = () => (camPromise ||= navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } }).then(async (stream) => {
+  camVideo.srcObject = stream
+  await camVideo.play()
+  return camVideo
+}))
+// Camera pixel (normalised) -> world point on z = 0, matching the mirrored object-fit: cover background
+function camToWorld(px, py) {
+  const vw = camVideo.videoWidth || 16, vh = camVideo.videoHeight || 9
+  const sc = Math.max(innerWidth / vw, innerHeight / vh)
+  const sx = innerWidth / 2 + (0.5 - px) * vw * sc, sy = innerHeight / 2 + (py - 0.5) * vh * sc
+  const [w, h] = plane()
+  return [(sx / innerWidth - 0.5) * w, -(sy / innerHeight - 0.5) * h]
+}
+
+// Hands: 21 joints each, turned into bones (fingers) and wide palm bones, so the whole hand is solid
+const BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [5, 6], [6, 7], [7, 8], [9, 10], [10, 11], [11, 12], [13, 14], [14, 15], [15, 16], [17, 18], [18, 19], [19, 20]]
+const PALM = [[0, 5], [0, 9], [0, 13], [0, 17], [5, 9], [9, 13], [13, 17], [5, 17], [1, 5]]
+const joints2 = [[], []] // per hand: [{ x, y, z, vx, vy, vz }]
+const handState = [{ ref: 0 }, { ref: 0 }]
+let handCaps = [] // capsules built from the latest landmarks
+const jointGeo = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(42 * 3).fill(999), 3))
+const joints = new THREE.Points(jointGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.1, transparent: true, opacity: 0.55 }))
 scene.add(joints)
 
-const btn = document.querySelector('#hand'), msg = document.querySelector('#msg')
+const btn = document.querySelector('#hand'), bgBtn = document.querySelector('#bg'), msg = document.querySelector('#msg')
+bgBtn.onclick = async () => {
+  try {
+    await getCam()
+    document.body.classList.toggle('bg-on')
+    bgBtn.textContent = document.body.classList.contains('bg-on') ? 'Hide webcam' : 'Webcam background'
+  } catch { msg.textContent = 'Camera unavailable' }
+}
 btn.onclick = async () => {
   btn.disabled = true
   msg.textContent = 'Loading hand tracker…'
@@ -128,34 +154,40 @@ btn.onclick = async () => {
       baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
       runningMode: 'VIDEO', numHands: 2,
     })
-    const cam = Object.assign(document.createElement('video'), { muted: true, playsInline: true })
-    cam.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } })
-    await cam.play()
+    const cam = await getCam()
     btn.hidden = true
-    msg.textContent = 'Show one or both hands to the camera and push the points'
+    msg.textContent = 'Use one or both hands: the whole hand pushes, move it closer or further to push in depth'
     let last = performance.now()
     const loop = () => {
-      const now = performance.now(), dt = Math.max(1, now - last) / 1000
+      const now = performance.now(), dt = Math.max(8, now - last) / 1000
       last = now
-      const hands = tracker.detectForVideo(cam, now).landmarks || []
-      handSeen = hands.length > 0
-      joints.visible = handSeen
-      live = []
-      if (handSeen) {
-        const [w, h] = plane(), arr = jointGeo.attributes.position.array
-        arr.fill(999) // hide joints of a hand that is gone
-        hands.slice(0, 2).forEach((lm, hi) => lm.forEach((p, i) => {
-          const x = (0.5 - p.x) * w * 1.15, y = (0.5 - p.y) * h * 1.15 // mirrored, slightly past the edges
-          const c = hand[hi * 21 + i]
-          // a hand that just appeared has no speed yet
-          if (c.fresh === false) { c.vx = THREE.MathUtils.clamp((x - c.x) / dt, -40, 40); c.vy = THREE.MathUtils.clamp((y - c.y) / dt, -40, 40) } else { c.vx = c.vy = 0 }
-          c.x = x; c.y = y; c.fresh = false
-          arr.set([x, y, 0], (hi * 21 + i) * 3)
-          live.push(c)
-        }))
-        for (let hi = hands.length; hi < 2; hi++) for (let i = 0; i < 21; i++) hand[hi * 21 + i].fresh = true
-        jointGeo.attributes.position.needsUpdate = true
-      } else hand.forEach((c) => (c.fresh = true))
+      const hands = (tracker.detectForVideo(cam, now).landmarks || []).slice(0, 2)
+      const arr = jointGeo.attributes.position.array
+      arr.fill(999)
+      const caps = []
+      for (let hi = 0; hi < 2; hi++) {
+        const lm = hands[hi], st = handState[hi], prev = joints2[hi]
+        if (!lm) { joints2[hi] = []; st.ref = 0; continue }
+        const pts = lm.map((p) => camToWorld(p.x, p.y))
+        const size = Math.hypot(pts[0][0] - pts[9][0], pts[0][1] - pts[9][1]) // wrist to middle knuckle, bigger = closer
+        st.ref = st.ref ? st.ref + (size - st.ref) * 0.01 : size // slowly follows, so depth is relative to where you usually hold it
+        const depth = THREE.MathUtils.clamp((size / st.ref - 1) * 6, -3, 3)
+        const cur = pts.map(([x, y], i) => {
+          const z = depth - lm[i].z * 10 // per-joint depth from MediaPipe (negative = towards the camera)
+          const o = prev[i]
+          const v = o ? [(x - o.x) / dt, (y - o.y) / dt, (z - o.z) / dt].map((q) => THREE.MathUtils.clamp(q, -40, 40)) : [0, 0, 0]
+          arr.set([x, y, z], (hi * 21 + i) * 3)
+          return { x, y, z, vx: v[0], vy: v[1], vz: v[2] }
+        })
+        joints2[hi] = cur
+        const finger = size * 0.22 * (size / st.ref), palm = size * 0.42 * (size / st.ref) // closer hand = thicker
+        for (const [list, r] of [[BONES, finger], [PALM, palm]]) for (const [i, k] of list) {
+          const A = cur[i], B = cur[k]
+          caps.push({ ax: A.x, ay: A.y, bx: B.x, by: B.y, r, z: (A.z + B.z) / 2, vx: (A.vx + B.vx) / 2, vy: (A.vy + B.vy) / 2, vz: (A.vz + B.vz) / 2 })
+        }
+      }
+      handCaps = caps
+      jointGeo.attributes.position.needsUpdate = true
       requestAnimationFrame(loop)
     }
     loop()
@@ -166,13 +198,22 @@ btn.onclick = async () => {
   }
 }
 
+let mousePrev = null
 function step(dt) {
-  const cols = handSeen ? live : mouse.on ? [mouse] : []
-  const damp = Math.exp(-3.2 * dt)
-  for (const c of cols) {
-    c.ax = c.fx ?? c.x; c.ay = c.fy ?? c.y
-    c.bx = c.x - c.ax; c.by = c.y - c.ay; c.bb = c.bx * c.bx + c.by * c.by
+  let cols = handCaps
+  if (!cols.length && mouse.on) {
+    const a = mousePrev || [mouse.x, mouse.y] // sweep from last step, so fast strokes stay continuous
+    cols = [{ ax: a[0], ay: a[1], bx: mouse.x, by: mouse.y, r: 0.9, z: 0, vx: mouse.vx, vy: mouse.vy, vz: 0, flat: true }]
   }
+  mousePrev = mouse.on && !handCaps.length ? [mouse.x, mouse.y] : null
+  // per capsule: segment vector and a bounding box to skip far points quickly
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+  for (const c of cols) {
+    c.dx = c.bx - c.ax; c.dy = c.by - c.ay; c.bb = c.dx * c.dx + c.dy * c.dy
+    minX = Math.min(minX, c.ax - c.r, c.bx - c.r); maxX = Math.max(maxX, c.ax + c.r, c.bx + c.r)
+    minY = Math.min(minY, c.ay - c.r, c.by - c.r); maxY = Math.max(maxY, c.ay + c.r, c.by + c.r)
+  }
+  const damp = Math.exp(-3.2 * dt)
   for (let i = 0; i < N; i++) {
     const j = i * 3
     wake[i] = Math.min(1, wake[i] + dt * 0.9)
@@ -181,16 +222,16 @@ function step(dt) {
     let vy = vel[j + 1] + (tgt[j + 1] - pos[j + 1]) * k * dt
     let vz = vel[j + 2] + (tgt[j + 2] - pos[j + 2]) * k * dt
     if (wake[i] > 0 && wake[i] < 0.4) { vx += Math.sin(rnd[i] * 40) * dt * 6; vy += Math.cos(rnd[i] * 31) * dt * 6 } // swirl out
-    for (const c of cols) {
-      // distance to the segment the collider swept since last step, so fast strokes stay continuous
-      const pax = pos[j] - c.ax, pay = pos[j + 1] - c.ay
-      const h = c.bb > 1e-8 ? Math.min(1, Math.max(0, (pax * c.bx + pay * c.by) / c.bb)) : 0
-      const dx = pax - c.bx * h, dy = pay - c.by * h, d2 = dx * dx + dy * dy
+    const px = pos[j], py = pos[j + 1]
+    if (px > minX && px < maxX && py > minY && py < maxY) for (const c of cols) {
+      const pax = px - c.ax, pay = py - c.ay
+      const h = c.bb > 1e-8 ? Math.min(1, Math.max(0, (pax * c.dx + pay * c.dy) / c.bb)) : 0
+      const dx = pax - c.dx * h, dy = pay - c.dy * h, d2 = dx * dx + dy * dy
       if (d2 < c.r * c.r) {
         const d = Math.sqrt(d2) + 1e-4, push = 1 - d / c.r
         vx += (dx / d) * push * 40 * dt + c.vx * push * 0.25
         vy += (dy / d) * push * 40 * dt + c.vy * push * 0.25
-        vz += (rnd[i] - 0.5) * push * 30 * dt
+        vz += c.flat ? (rnd[i] - 0.5) * push * 30 * dt : ((c.z - pos[j + 2]) * 6 * dt + c.vz * 0.25) * push
       }
     }
     vx *= damp; vy *= damp; vz *= damp
@@ -198,7 +239,6 @@ function step(dt) {
     pos[j] += vx * dt; pos[j + 1] += vy * dt; pos[j + 2] += vz * dt
     speed[i] = Math.sqrt(vx * vx + vy * vy + vz * vz)
   }
-  for (const c of [mouse, ...hand]) if (cols.includes(c)) { c.fx = c.x; c.fy = c.y } else c.fx = c.fy = undefined
   mouse.vx *= 0.8; mouse.vy *= 0.8
   geo.attributes.position.needsUpdate = geo.attributes.aSpeed.needsUpdate = true
 }
