@@ -102,8 +102,8 @@ document.querySelectorAll('[data-shape]').forEach((b) => (b.onclick = () => setS
 pane.addBinding(P, 'text').on('change', ({ value }) => { input.value = value; setShape('text') })
 pane.addBinding(P, 'shape', { options: { text: 'text', knot: 'knot', cube: 'cube', sphere: 'sphere' } }).on('change', ({ value, last }) => last !== false && morph(shapes[value]()))
 const phys = pane.addFolder({ title: 'Physics' })
-// sand: grains stay where thrown, then flow home on curving paths; spring: the original bouncy points
-phys.addBinding(P, 'feel', { options: { sand: 'sand', spring: 'spring' } }).on('change', ({ value }) => {
+// sand: grains stay where thrown, then flow home on curving paths; old (bouncy): the original points; silk: points move together like cloth
+phys.addBinding(P, 'feel', { options: { sand: 'sand', 'old (bouncy)': 'spring', silk: 'silk' } }).on('change', ({ value }) => {
   sand.fill(0)
   pane.refresh()
 })
@@ -231,11 +231,11 @@ let mousePrev = null
 let T = 0
 function step(dt) {
   T += dt
-  const isSand = P.feel === 'sand'
+  const isSand = P.feel === 'sand', isSilk = P.feel === 'silk'
   let cols = handCaps
   if (!cols.length && mouse.on) {
     const a = mousePrev || [mouse.x, mouse.y] // sweep from last step, so fast strokes stay continuous
-    cols = [{ ax: a[0], ay: a[1], bx: mouse.x, by: mouse.y, r: P.radius, z: 0, vx: mouse.vx, vy: mouse.vy, vz: 0, flat: true }]
+    cols = [{ ax: a[0], ay: a[1], bx: mouse.x, by: mouse.y, r: P.radius * (P.feel === 'silk' ? 1.8 : 1), z: 0, vx: mouse.vx, vy: mouse.vy, vz: 0, flat: true }]
   }
   mousePrev = mouse.on && !handCaps.length ? [mouse.x, mouse.y] : null
   // per capsule: segment vector and a bounding box to skip far points quickly
@@ -272,6 +272,14 @@ function step(dt) {
       if (d2 < c.r * c.r) {
         const d = Math.sqrt(d2) + 1e-4
         let push = 1 - d / c.r, shove = 1
+        if (isSilk) {
+          // silk: points take on the cursor's motion smoothly (soft wide falloff), so the shape stretches and folds like cloth
+          const w = push * push * (3 - 2 * push)
+          vx += (c.vx - vx) * w * 0.35 + (dx / d) * w * 6 * dt
+          vy += (c.vy - vy) * w * 0.35 + (dy / d) * w * 6 * dt
+          vz += (c.flat ? Math.hypot(c.vx, c.vy) * 0.05 : (c.z - pos[j + 2]) * 4 * dt) * w
+          continue
+        }
         if (isSand) {
           push *= 0.4 + 1.2 * rnd[i] // each grain takes its own share
           shove = Math.min(1, Math.hypot(c.vx, c.vy) / 3) // only a moving hand or cursor digs, a resting one leaves no hole
