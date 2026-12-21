@@ -107,9 +107,11 @@ addEventListener('pointermove', (e) => {
 })
 document.documentElement.addEventListener('pointerleave', () => (mouse.on = false))
 
-const hand = [...Array(21)].map((_, i) => ({ x: 0, y: 0, vx: 0, vy: 0, r: [4, 8, 12, 16, 20].includes(i) ? 0.45 : 0.32 }))
+// two hands x 21 joints; fingertips hit a little wider
+const hand = [...Array(42)].map((_, i) => ({ x: 0, y: 0, vx: 0, vy: 0, r: [4, 8, 12, 16, 20].includes(i % 21) ? 0.45 : 0.32 }))
+let live = []
 let handSeen = false
-const jointGeo = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(21 * 3), 3))
+const jointGeo = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(42 * 3), 3))
 const joints = new THREE.Points(jointGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.12, transparent: true, opacity: 0.6 }))
 joints.visible = false
 scene.add(joints)
@@ -124,31 +126,36 @@ btn.onclick = async () => {
     const files = await FilesetResolver.forVisionTasks(cdn + '/wasm')
     const tracker = await HandLandmarker.createFromOptions(files, {
       baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
-      runningMode: 'VIDEO', numHands: 1,
+      runningMode: 'VIDEO', numHands: 2,
     })
     const cam = Object.assign(document.createElement('video'), { muted: true, playsInline: true })
     cam.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } })
     await cam.play()
     btn.hidden = true
-    msg.textContent = 'Show your hand to the camera and push the points'
+    msg.textContent = 'Show one or both hands to the camera and push the points'
     let last = performance.now()
     const loop = () => {
       const now = performance.now(), dt = Math.max(1, now - last) / 1000
       last = now
-      const lm = tracker.detectForVideo(cam, now).landmarks?.[0]
-      handSeen = !!lm
+      const hands = tracker.detectForVideo(cam, now).landmarks || []
+      handSeen = hands.length > 0
       joints.visible = handSeen
-      if (lm) {
-        const [w, h] = plane(), a = jointGeo.attributes.position.array
-        lm.forEach((p, i) => {
+      live = []
+      if (handSeen) {
+        const [w, h] = plane(), arr = jointGeo.attributes.position.array
+        arr.fill(999) // hide joints of a hand that is gone
+        hands.slice(0, 2).forEach((lm, hi) => lm.forEach((p, i) => {
           const x = (0.5 - p.x) * w * 1.15, y = (0.5 - p.y) * h * 1.15 // mirrored, slightly past the edges
-          const c = hand[i]
-          c.vx = (x - c.x) / dt; c.vy = (y - c.y) / dt
-          c.x = x; c.y = y
-          a.set([x, y, 0], i * 3)
-        })
+          const c = hand[hi * 21 + i]
+          // a hand that just appeared has no speed yet
+          if (c.fresh === false) { c.vx = THREE.MathUtils.clamp((x - c.x) / dt, -40, 40); c.vy = THREE.MathUtils.clamp((y - c.y) / dt, -40, 40) } else { c.vx = c.vy = 0 }
+          c.x = x; c.y = y; c.fresh = false
+          arr.set([x, y, 0], (hi * 21 + i) * 3)
+          live.push(c)
+        }))
+        for (let hi = hands.length; hi < 2; hi++) for (let i = 0; i < 21; i++) hand[hi * 21 + i].fresh = true
         jointGeo.attributes.position.needsUpdate = true
-      }
+      } else hand.forEach((c) => (c.fresh = true))
       requestAnimationFrame(loop)
     }
     loop()
@@ -160,7 +167,7 @@ btn.onclick = async () => {
 }
 
 function step(dt) {
-  const cols = handSeen ? hand : mouse.on ? [mouse] : []
+  const cols = handSeen ? live : mouse.on ? [mouse] : []
   const damp = Math.exp(-3.2 * dt)
   for (let i = 0; i < N; i++) {
     const j = i * 3
