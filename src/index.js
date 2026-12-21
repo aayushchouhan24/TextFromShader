@@ -12,7 +12,7 @@ import fontJson from 'three/examples/fonts/helvetiker_bold.typeface.json'
 // Colliders are the mouse, or the 21 joints of your real hand from the webcam (MediaPipe Hand Landmarker).
 let N = 20000 // point count, changed live from the panel (Look > points)
 // Live settings (Tweakpane, top right)
-const P = { text: 'SHADER', shape: 'text', feel: 'sand', flow: 1, heal: 0.35, spring: 22, force: 40, radius: 0.9, damping: 3.2, handSize: 1, size: 0.5, count: 20000, camBright: 0.45, camSat: 0.8, camContrast: 1, camBlur: 0, depth: 1.2, autoRotate: false, cold: '#59bfff', hot: '#ff8040' }
+const P = { text: 'SHADER', shape: 'text', feel: 'sand', flow: 1, heal: 0.35, spring: 22, force: 40, radius: 0.9, damping: 3.2, handSize: 0.5, size: 1, count: 20000, camBright: 0.45, camSat: 0.8, camContrast: 1, camBlur: 0, depth: 1.2, autoRotate: false, cold: '#59bfff', hot: '#ff8040' }
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100)
