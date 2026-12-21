@@ -102,7 +102,7 @@ const mouse = { x: 0, y: 0, vx: 0, vy: 0, r: 0.9, on: false }
 addEventListener('pointermove', (e) => {
   const [w, h] = plane()
   const x = (e.clientX / innerWidth - 0.5) * w, y = -(e.clientY / innerHeight - 0.5) * h
-  if (mouse.on) { mouse.vx = (x - mouse.x) * 60; mouse.vy = (y - mouse.y) * 60 }
+  if (mouse.on) { mouse.vx = THREE.MathUtils.clamp((x - mouse.x) * 60, -25, 25); mouse.vy = THREE.MathUtils.clamp((y - mouse.y) * 60, -25, 25) } // capped so a flick throws, not explodes
   Object.assign(mouse, { x, y, on: true })
 })
 document.documentElement.addEventListener('pointerleave', () => (mouse.on = false))
@@ -169,6 +169,10 @@ btn.onclick = async () => {
 function step(dt) {
   const cols = handSeen ? live : mouse.on ? [mouse] : []
   const damp = Math.exp(-3.2 * dt)
+  for (const c of cols) {
+    c.ax = c.fx ?? c.x; c.ay = c.fy ?? c.y
+    c.bx = c.x - c.ax; c.by = c.y - c.ay; c.bb = c.bx * c.bx + c.by * c.by
+  }
   for (let i = 0; i < N; i++) {
     const j = i * 3
     wake[i] = Math.min(1, wake[i] + dt * 0.9)
@@ -178,7 +182,10 @@ function step(dt) {
     let vz = vel[j + 2] + (tgt[j + 2] - pos[j + 2]) * k * dt
     if (wake[i] > 0 && wake[i] < 0.4) { vx += Math.sin(rnd[i] * 40) * dt * 6; vy += Math.cos(rnd[i] * 31) * dt * 6 } // swirl out
     for (const c of cols) {
-      const dx = pos[j] - c.x, dy = pos[j + 1] - c.y, d2 = dx * dx + dy * dy
+      // distance to the segment the collider swept since last step, so fast strokes stay continuous
+      const pax = pos[j] - c.ax, pay = pos[j + 1] - c.ay
+      const h = c.bb > 1e-8 ? Math.min(1, Math.max(0, (pax * c.bx + pay * c.by) / c.bb)) : 0
+      const dx = pax - c.bx * h, dy = pay - c.by * h, d2 = dx * dx + dy * dy
       if (d2 < c.r * c.r) {
         const d = Math.sqrt(d2) + 1e-4, push = 1 - d / c.r
         vx += (dx / d) * push * 40 * dt + c.vx * push * 0.25
@@ -191,6 +198,7 @@ function step(dt) {
     pos[j] += vx * dt; pos[j + 1] += vy * dt; pos[j + 2] += vz * dt
     speed[i] = Math.sqrt(vx * vx + vy * vy + vz * vz)
   }
+  for (const c of [mouse, ...hand]) if (cols.includes(c)) { c.fx = c.x; c.fy = c.y } else c.fx = c.fy = undefined
   mouse.vx *= 0.8; mouse.vy *= 0.8
   geo.attributes.position.needsUpdate = geo.attributes.aSpeed.needsUpdate = true
 }
