@@ -5,3 +5,5 @@ html, body { margin: 0; height: 100%; background: #05060a; overflow: hidden; fon
 .ui input { width: 170px; outline: none; }
 .ui button { cursor: pointer; }
 .ui button:hover { background: #ffffff26; }
+.msg { position: fixed; top: 20px; width: 100%; text-align: center; color: #8fa3c7; margin: 0; pointer-events: none; }
+.ui button:disabled { opacity: .5; }

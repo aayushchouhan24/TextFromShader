@@ -2,9 +2,10 @@ import './styles.css'
 import * as THREE from 'three'
 import { MeshSurfaceSampler } from 'three/examples/jsm/math/MeshSurfaceSampler.js'
 
-// Particles live on the GPU: each point carries a "from" and a "to" position and the
-// vertex shader flies it between them. Shapes are a torus knot, a cube, a sphere, and any text you type.
-const N = 24000
+// Every point has mass: a spring pulls it to its spot in the current shape (text, knot, cube, sphere),
+// and colliders shove it with their own speed, so a fast swipe throws points and a slow hand parts them.
+// Colliders are the mouse, or the 21 joints of your real hand from the webcam (MediaPipe Hand Landmarker).
+const N = 20000
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100)
@@ -14,48 +15,42 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 renderer.setSize(innerWidth, innerHeight)
 document.body.appendChild(renderer.domElement)
 
+const pos = new Float32Array(N * 3), vel = new Float32Array(N * 3), tgt = new Float32Array(N * 3)
+const speed = new Float32Array(N), rnd = new Float32Array(N), wake = new Float32Array(N)
+for (let i = 0; i < N; i++) {
+  rnd[i] = Math.random()
+  for (let a = 0; a < 3; a++) pos[i * 3 + a] = (Math.random() - 0.5) * 16
+}
 const geo = new THREE.BufferGeometry()
-const from = new Float32Array(N * 3), to = new Float32Array(N * 3), rnd = new Float32Array(N)
-for (let i = 0; i < N; i++) rnd[i] = Math.random()
-geo.setAttribute('position', new THREE.BufferAttribute(to, 3))
-geo.setAttribute('aFrom', new THREE.BufferAttribute(from, 3))
+geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage))
+geo.setAttribute('aSpeed', new THREE.BufferAttribute(speed, 1).setUsage(THREE.DynamicDrawUsage))
 geo.setAttribute('aRnd', new THREE.BufferAttribute(rnd, 1))
 
-const uniforms = { uP: { value: 1 }, uTime: { value: 0 }, uMouse: { value: new THREE.Vector3(99, 99, 0) }, uSize: { value: renderer.getPixelRatio() } }
-const mat = new THREE.ShaderMaterial({
+const uniforms = { uSize: { value: renderer.getPixelRatio() } }
+const points = new THREE.Points(geo, new THREE.ShaderMaterial({
   uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   vertexShader: /* glsl */ `
-    uniform float uP, uTime, uSize; uniform vec3 uMouse;
-    attribute vec3 aFrom; attribute float aRnd;
-    varying float vMix;
+    uniform float uSize;
+    attribute float aSpeed, aRnd;
+    varying float vHeat;
     void main() {
-      float t = smoothstep(aRnd * 0.45, aRnd * 0.45 + 0.55, uP);
-      vec3 p = mix(aFrom, position, t);
-      // swirl out mid-flight
-      float fly = sin(t * 3.14159);
-      p += fly * vec3(sin(aRnd * 40.0 + uTime), cos(aRnd * 31.0 + uTime), sin(aRnd * 17.0)) * 1.6;
-      p += 0.03 * vec3(sin(uTime * 2.0 + aRnd * 60.0), cos(uTime * 1.7 + aRnd * 50.0), 0.0);
-      // push away from the cursor
-      vec3 d = p - uMouse; float r = length(d.xy);
-      p.xy += normalize(d.xy + 1e-4) * smoothstep(1.2, 0.0, r) * 0.6;
-      vMix = fly;
-      vec4 mv = modelViewMatrix * vec4(p, 1.0);
-      gl_PointSize = uSize * (2.0 + aRnd * 2.0) * (8.0 / -mv.z);
+      vHeat = clamp(aSpeed * 0.12, 0.0, 1.0);
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = uSize * (2.0 + aRnd * 2.0 + vHeat * 2.0) * (8.0 / -mv.z);
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: /* glsl */ `
-    varying float vMix;
+    varying float vHeat;
     void main() {
       float d = length(gl_PointCoord - 0.5);
       if (d > 0.5) discard;
-      vec3 c = mix(vec3(0.35, 0.75, 1.0), vec3(1.0, 0.45, 0.8), vMix);
-      gl_FragColor = vec4(c, smoothstep(0.5, 0.1, d) * 0.85);
+      vec3 c = mix(vec3(0.35, 0.75, 1.0), vec3(1.0, 0.5, 0.25), vHeat);
+      gl_FragColor = vec4(c, smoothstep(0.5, 0.1, d) * (0.75 + vHeat * 0.25));
     }`,
-})
-const points = new THREE.Points(geo, mat)
+}))
 scene.add(points)
 
-// Shape samplers: each returns N positions
+// Shapes: each returns N target positions
 const fromMesh = (mesh, size) => {
   mesh.geometry.computeBoundingBox()
   const b = mesh.geometry.boundingBox, c = b.getCenter(new THREE.Vector3()), s = size / b.getSize(new THREE.Vector3()).length()
@@ -76,28 +71,19 @@ function text(str) {
   ctx.fillText(str, W / 2, H / 2)
   const px = ctx.getImageData(0, 0, W, H).data, hits = []
   for (let y = 0; y < H; y += 2) for (let x = 0; x < W; x += 2) if (px[(y * W + x) * 4 + 3] > 128) hits.push(x, y)
-  const out = new Float32Array(N * 3), k = 9 / W
   if (!hits.length) return sphere()
+  const out = new Float32Array(N * 3), k = 9 / W
   for (let i = 0; i < N; i++) {
     const j = (Math.random() * hits.length / 2 | 0) * 2
     out.set([(hits[j] + Math.random() * 2 - W / 2) * k, -(hits[j + 1] + Math.random() * 2 - H / 2) * k, (Math.random() - 0.5) * 0.3], i * 3)
   }
   return out
 }
-
 function morph(target) {
-  // freeze where the points are now as the new start
-  const p = uniforms.uP.value
-  for (let i = 0; i < N; i++) {
-    const t = THREE.MathUtils.smoothstep(p, rnd[i] * 0.45, rnd[i] * 0.45 + 0.55)
-    for (let a = 0; a < 3; a++) from[i * 3 + a] += (to[i * 3 + a] - from[i * 3 + a]) * t
-  }
-  to.set(target)
-  geo.attributes.position.needsUpdate = geo.attributes.aFrom.needsUpdate = true
-  uniforms.uP.value = 0
+  tgt.set(target)
+  for (let i = 0; i < N; i++) wake[i] = -rnd[i] * 0.8 // staggered take-off
 }
 
-// UI: type to spell, or pick a shape
 const input = document.querySelector('#txt')
 const shapes = {
   text: () => text(input.value || 'SHADER'), sphere,
@@ -106,15 +92,102 @@ const shapes = {
 }
 input.addEventListener('input', () => morph(shapes.text()))
 document.querySelectorAll('[data-shape]').forEach((b) => (b.onclick = () => morph(shapes[b.dataset.shape]())))
-
-
-from.set(sphere())
 morph(shapes.text())
 
+// World size of the z = 0 plane, to map screen and webcam coordinates onto it
+const plane = () => { const h = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.position.z; return [h * camera.aspect, h] }
+
+// Colliders: { x, y, vx, vy, r }
+const mouse = { x: 0, y: 0, vx: 0, vy: 0, r: 0.9, on: false }
 addEventListener('pointermove', (e) => {
-  const v = new THREE.Vector3(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1, 0.5).unproject(camera).sub(camera.position).normalize()
-  uniforms.uMouse.value.copy(camera.position).addScaledVector(v, -camera.position.z / v.z)
+  const [w, h] = plane()
+  const x = (e.clientX / innerWidth - 0.5) * w, y = -(e.clientY / innerHeight - 0.5) * h
+  if (mouse.on) { mouse.vx = (x - mouse.x) * 60; mouse.vy = (y - mouse.y) * 60 }
+  Object.assign(mouse, { x, y, on: true })
 })
+document.documentElement.addEventListener('pointerleave', () => (mouse.on = false))
+
+const hand = [...Array(21)].map((_, i) => ({ x: 0, y: 0, vx: 0, vy: 0, r: [4, 8, 12, 16, 20].includes(i) ? 0.45 : 0.32 }))
+let handSeen = false
+const jointGeo = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(21 * 3), 3))
+const joints = new THREE.Points(jointGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.12, transparent: true, opacity: 0.6 }))
+joints.visible = false
+scene.add(joints)
+
+const btn = document.querySelector('#hand'), msg = document.querySelector('#msg')
+btn.onclick = async () => {
+  btn.disabled = true
+  msg.textContent = 'Loading hand tracker…'
+  try {
+    const cdn = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14'
+    const { FilesetResolver, HandLandmarker } = await import(/* webpackIgnore: true */ cdn + '/vision_bundle.mjs')
+    const files = await FilesetResolver.forVisionTasks(cdn + '/wasm')
+    const tracker = await HandLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
+      runningMode: 'VIDEO', numHands: 1,
+    })
+    const cam = Object.assign(document.createElement('video'), { muted: true, playsInline: true })
+    cam.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } })
+    await cam.play()
+    btn.hidden = true
+    msg.textContent = 'Show your hand to the camera and push the points'
+    let last = performance.now()
+    const loop = () => {
+      const now = performance.now(), dt = Math.max(1, now - last) / 1000
+      last = now
+      const lm = tracker.detectForVideo(cam, now).landmarks?.[0]
+      handSeen = !!lm
+      joints.visible = handSeen
+      if (lm) {
+        const [w, h] = plane(), a = jointGeo.attributes.position.array
+        lm.forEach((p, i) => {
+          const x = (0.5 - p.x) * w * 1.15, y = (0.5 - p.y) * h * 1.15 // mirrored, slightly past the edges
+          const c = hand[i]
+          c.vx = (x - c.x) / dt; c.vy = (y - c.y) / dt
+          c.x = x; c.y = y
+          a.set([x, y, 0], i * 3)
+        })
+        jointGeo.attributes.position.needsUpdate = true
+      }
+      requestAnimationFrame(loop)
+    }
+    loop()
+  } catch (err) {
+    console.error(err)
+    btn.disabled = false
+    msg.textContent = 'Camera unavailable, use the mouse'
+  }
+}
+
+function step(dt) {
+  const cols = handSeen ? hand : mouse.on ? [mouse] : []
+  const damp = Math.exp(-3.2 * dt)
+  for (let i = 0; i < N; i++) {
+    const j = i * 3
+    wake[i] = Math.min(1, wake[i] + dt * 0.9)
+    const k = wake[i] > 0 ? 6 + wake[i] * 22 : 0 // spring strength ramps up after take-off
+    let vx = vel[j] + (tgt[j] - pos[j]) * k * dt
+    let vy = vel[j + 1] + (tgt[j + 1] - pos[j + 1]) * k * dt
+    let vz = vel[j + 2] + (tgt[j + 2] - pos[j + 2]) * k * dt
+    if (wake[i] > 0 && wake[i] < 0.4) { vx += Math.sin(rnd[i] * 40) * dt * 6; vy += Math.cos(rnd[i] * 31) * dt * 6 } // swirl out
+    for (const c of cols) {
+      const dx = pos[j] - c.x, dy = pos[j + 1] - c.y, d2 = dx * dx + dy * dy
+      if (d2 < c.r * c.r) {
+        const d = Math.sqrt(d2) + 1e-4, push = 1 - d / c.r
+        vx += (dx / d) * push * 40 * dt + c.vx * push * 0.25
+        vy += (dy / d) * push * 40 * dt + c.vy * push * 0.25
+        vz += (rnd[i] - 0.5) * push * 30 * dt
+      }
+    }
+    vx *= damp; vy *= damp; vz *= damp
+    vel[j] = vx; vel[j + 1] = vy; vel[j + 2] = vz
+    pos[j] += vx * dt; pos[j + 1] += vy * dt; pos[j + 2] += vz * dt
+    speed[i] = Math.sqrt(vx * vx + vy * vy + vz * vz)
+  }
+  mouse.vx *= 0.8; mouse.vy *= 0.8
+  geo.attributes.position.needsUpdate = geo.attributes.aSpeed.needsUpdate = true
+}
+
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight
   camera.position.z = innerWidth < innerHeight ? 14 : 9
@@ -125,9 +198,6 @@ dispatchEvent(new Event('resize'))
 
 const clock = new THREE.Clock()
 renderer.setAnimationLoop(() => {
-  const dt = clock.getDelta()
-  uniforms.uTime.value += dt
-  uniforms.uP.value = Math.min(1, uniforms.uP.value + dt * 0.45)
-  points.rotation.y = Math.sin(uniforms.uTime.value * 0.3) * 0.25
+  step(Math.min(clock.getDelta(), 1 / 30))
   renderer.render(scene, camera)
 })

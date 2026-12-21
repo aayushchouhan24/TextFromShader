@@ -1,6 +1,6 @@
 # Text From Shader
 
-24,000 points that a vertex shader flies between shapes: type any word and they swirl into it, or morph into a torus knot, cube or sphere. The cursor pushes them aside.
+20,000 points with real physics: type any word and they swirl into it, or morph into a torus knot, cube or sphere. Swipe with the mouse, or turn on the webcam and push them with your real hand; they fly off and spring back.
 
 Three.js · GLSL · Webpack
 
