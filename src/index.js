@@ -1,6 +1,7 @@
 import './styles.css'
 import * as THREE from 'three'
 import { Pane } from 'tweakpane'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { MeshSurfaceSampler } from 'three/examples/jsm/math/MeshSurfaceSampler.js'
 
 // Every point has mass: a spring pulls it to its spot in the current shape (text, knot, cube, sphere),
@@ -8,7 +9,7 @@ import { MeshSurfaceSampler } from 'three/examples/jsm/math/MeshSurfaceSampler.j
 // Colliders are the mouse, or the 21 joints of your real hand from the webcam (MediaPipe Hand Landmarker).
 let N = 20000 // point count, changed live from the panel (Look > points)
 // Live settings (Tweakpane, top right)
-const P = { text: 'SHADER', shape: 'text', feel: 'sand', flow: 1, heal: 0.35, spring: 22, force: 40, radius: 0.9, damping: 3.2, handSize: 1, size: 0.5, count: 20000, camBright: 0.45, camSat: 0.8, camContrast: 1, camBlur: 0, cold: '#59bfff', hot: '#ff8040' }
+const P = { text: 'SHADER', shape: 'text', feel: 'sand', flow: 1, heal: 0.35, spring: 22, force: 40, radius: 0.9, damping: 3.2, handSize: 1, size: 0.5, count: 20000, camBright: 0.45, camSat: 0.8, camContrast: 1, camBlur: 0, depth: 1.6, autoRotate: false, cold: '#59bfff', hot: '#ff8040' }
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100)
@@ -78,7 +79,7 @@ const fromMesh = (mesh, size) => {
   return out
 }
 const sphere = () => fromMesh(new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32)), 6)
-function text(str) {
+function text(str, depth = 0) {
   const cv = document.createElement('canvas'), W = 1024, H = 256
   cv.width = W; cv.height = H
   const ctx = cv.getContext('2d')
@@ -94,7 +95,9 @@ function text(str) {
   const out = new Float32Array(N * 3), k = 9 / W
   for (let i = 0; i < N; i++) {
     const j = (Math.random() * hits.length / 2 | 0) * 2
-    out.set([(hits[j] + Math.random() * 2 - W / 2) * k, -(hits[j + 1] + Math.random() * 2 - H / 2) * k, (Math.random() - 0.5) * 0.3], i * 3)
+    // 3D: most points on the front and back faces, the rest through the thickness so the sides read as solid
+    const z = depth ? (Math.random() < 0.6 ? Math.sign(Math.random() - 0.5) * 0.5 : Math.random() - 0.5) * depth : (Math.random() - 0.5) * 0.3
+    out.set([(hits[j] + Math.random() * 2 - W / 2) * k, -(hits[j + 1] + Math.random() * 2 - H / 2) * k, z], i * 3)
   }
   return out
 }
@@ -105,16 +108,18 @@ function morph(target) {
 
 const input = document.querySelector('#txt')
 const shapes = {
-  text: () => text(input.value || 'SHADER'), sphere,
+  text: () => text(input.value || 'SHADER'), text3d: () => text(input.value || 'SHADER', P.depth), sphere,
   knot: () => fromMesh(new THREE.Mesh(new THREE.TorusKnotGeometry(1, 0.32, 200, 32)), 7),
   cube: () => fromMesh(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)), 6),
 }
 const pane = new Pane({ title: 'Text From Shader' })
 const setShape = (name) => { P.shape = name; pane.refresh(); morph(shapes[name]()) }
-input.addEventListener('input', () => { P.text = input.value; setShape('text') })
+const textShape = () => (P.shape === 'text3d' ? 'text3d' : 'text') // typing keeps flat or 3D text
+input.addEventListener('input', () => { P.text = input.value; setShape(textShape()) })
 document.querySelectorAll('[data-shape]').forEach((b) => (b.onclick = () => setShape(b.dataset.shape)))
-pane.addBinding(P, 'text').on('change', ({ value }) => { input.value = value; setShape('text') })
-pane.addBinding(P, 'shape', { options: { text: 'text', knot: 'knot', cube: 'cube', sphere: 'sphere' } }).on('change', ({ value, last }) => last !== false && morph(shapes[value]()))
+pane.addBinding(P, 'text').on('change', ({ value }) => { input.value = value; setShape(textShape()) })
+pane.addBinding(P, 'depth', { label: '3D depth', min: 0.2, max: 5 }).on('change', ({ last }) => last && P.shape === 'text3d' && morph(shapes.text3d()))
+pane.addBinding(P, 'shape', { options: { text: 'text', 'text 3D': 'text3d', knot: 'knot', cube: 'cube', sphere: 'sphere' } }).on('change', ({ value, last }) => last !== false && morph(shapes[value]()))
 const phys = pane.addFolder({ title: 'Physics' })
 // sand: grains stay where thrown, then flow home on curving paths; old (bouncy): the original points; silk: points move together like cloth
 phys.addBinding(P, 'feel', { options: { sand: 'sand', 'old (bouncy)': 'spring', silk: 'silk' } }).on('change', ({ value }) => {
@@ -149,15 +154,31 @@ cam.addBinding(P, 'camBlur', { label: 'blur', min: 0, max: 20 }).on('change', ca
 camFilter()
 morph(shapes.text())
 
-// World size of the z = 0 plane, to map screen and webcam coordinates onto it
-const plane = () => { const h = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.position.z; return [h * camera.aspect, h] }
+// Orbit: drag to rotate, scroll to zoom. Screen and webcam points are cast through the camera onto the z = 0 plane,
+// so the mouse and hands hit the points where you see them from any angle.
+const controls = new OrbitControls(camera, renderer.domElement)
+controls.enableDamping = true
+controls.enablePan = false
+let orbiting = false
+controls.addEventListener('start', () => { orbiting = true; mouse.on = false })
+controls.addEventListener('end', () => (orbiting = false))
+const ray = new THREE.Raycaster(), hitP = new THREE.Vector3(), plane0 = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0)
+function screenToWorld(sx, sy) {
+  ray.setFromCamera({ x: (sx / innerWidth) * 2 - 1, y: -(sy / innerHeight) * 2 + 1 }, camera)
+  return ray.ray.intersectPlane(plane0, hitP) ? [hitP.x, hitP.y] : null
+}
+const camFolder = pane.addFolder({ title: 'Camera', expanded: false })
+camFolder.addBinding(P, 'autoRotate', { label: 'auto rotate' }).on('change', ({ value }) => (controls.autoRotate = value))
+camFolder.addButton({ title: 'Reset view' }).on('click', () => { camera.position.set(0, 0, camDist()); controls.target.set(0, 0, 0) })
+const camDist = () => (innerWidth < innerHeight ? 14 : 9)
 
 // Colliders are capsules { ax, ay, bx, by, r, vx, vy, vz, z }: hit-tested in x/y, and a hit also drags the
 // point towards the collider's depth z, so moving a hand towards or away from the screen moves the points with it.
 const mouse = { x: 0, y: 0, vx: 0, vy: 0, on: false }
 addEventListener('pointermove', (e) => {
-  const [w, h] = plane()
-  const x = (e.clientX / innerWidth - 0.5) * w, y = -(e.clientY / innerHeight - 0.5) * h
+  const q = orbiting ? null : screenToWorld(e.clientX, e.clientY)
+  if (!q) { mouse.on = false; return }
+  const [x, y] = q
   if (mouse.on) { mouse.vx = THREE.MathUtils.clamp((x - mouse.x) * 60, -25, 25); mouse.vy = THREE.MathUtils.clamp((y - mouse.y) * 60, -25, 25) } // capped so a flick throws, not explodes
   Object.assign(mouse, { x, y, on: true })
 })
@@ -176,8 +197,7 @@ function camToWorld(px, py) {
   const vw = camVideo.videoWidth || 16, vh = camVideo.videoHeight || 9
   const sc = Math.max(innerWidth / vw, innerHeight / vh)
   const sx = innerWidth / 2 + (0.5 - px) * vw * sc, sy = innerHeight / 2 + (py - 0.5) * vh * sc
-  const [w, h] = plane()
-  return [(sx / innerWidth - 0.5) * w, -(sy / innerHeight - 0.5) * h]
+  return screenToWorld(sx, sy)
 }
 
 // Hands: 21 joints each, turned into bones (fingers) and wide palm bones, so the whole hand is solid
@@ -224,6 +244,7 @@ btn.onclick = async () => {
         const lm = hands[hi], st = handState[hi], prev = joints2[hi]
         if (!lm) { joints2[hi] = []; st.ref = 0; continue }
         const pts = lm.map((p) => camToWorld(p.x, p.y))
+        if (pts.some((q) => !q)) { joints2[hi] = []; continue } // camera edge-on to the plane
         const size = Math.hypot(pts[0][0] - pts[9][0], pts[0][1] - pts[9][1]) // wrist to middle knuckle, bigger = closer
         st.ref = st.ref ? st.ref + (size - st.ref) * 0.01 : size // slowly follows, so depth is relative to where you usually hold it
         const depth = THREE.MathUtils.clamp((size / st.ref - 1) * 6, -3, 3)
@@ -328,7 +349,7 @@ function step(dt) {
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight
-  camera.position.z = innerWidth < innerHeight ? 14 : 9
+  camera.position.setLength(camDist()) // keeps the orbit angle
   camera.updateProjectionMatrix()
   renderer.setSize(innerWidth, innerHeight)
 })
@@ -337,5 +358,6 @@ dispatchEvent(new Event('resize'))
 const clock = new THREE.Clock()
 renderer.setAnimationLoop(() => {
   step(Math.min(clock.getDelta(), 1 / 30))
+  controls.update()
   renderer.render(scene, camera)
 })
