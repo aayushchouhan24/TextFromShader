@@ -1,4 +1,4 @@
-// Type switch: a "type" row at the top of the control panel. Each type is its own build under v/<n>/.
+// Interaction mode switch: a "mode" row inside the Mouse & hands (Text: Physics) folder. Each type is its own build under v/<n>/.
 // Each type's panel values are saved in localStorage and restored when you come back to it.
 (() => {
   const list = [["6","1 · classic"],["now","2 · sand / old / silk"]]
@@ -57,10 +57,11 @@
     const row = document.createElement('div')
     row.className = 'tp-lblv'
     row.dataset.typeRow = ''
-    row.innerHTML = '<div class="tp-lblv_l">type</div><div class="tp-lblv_v"><div class="tp-lstv"></div></div>'
+    row.innerHTML = '<div class="tp-lblv_l">mode</div><div class="tp-lblv_v"><div class="tp-lstv"></div></div>'
     sel.className = 'tp-lstv_s'
     row.querySelector('.tp-lstv').append(sel)
-    const c = root.querySelector('.tp-rotv_c') || root
+    const fld = [...root.querySelectorAll('.tp-fldv')].find(f => /mouse|physics/i.test(f.querySelector('.tp-fldv_t').textContent))
+    const c = fld?.querySelector('.tp-fldv_c') || root.querySelector('.tp-rotv_c') || root
     c.prepend(row)
     restore(root)
     sel.onchange = () => { save(root); location.href = base + (sel.value === 'now' ? '' : 'v/' + sel.value + '/') + 'index.html' }
