@@ -8,7 +8,7 @@ import { MeshSurfaceSampler } from 'three/examples/jsm/math/MeshSurfaceSampler.j
 // Colliders are the mouse, or the 21 joints of your real hand from the webcam (MediaPipe Hand Landmarker).
 const N = 20000
 // Live settings (Tweakpane, top right)
-const P = { text: 'SHADER', shape: 'text', spring: 22, force: 40, radius: 0.9, damping: 3.2, handSize: 1, size: 1, cold: '#59bfff', hot: '#ff8040' }
+const P = { text: 'SHADER', shape: 'text', heal: 0.35, spring: 22, force: 40, radius: 0.9, damping: 3.2, handSize: 1, size: 1, cold: '#59bfff', hot: '#ff8040' }
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100)
@@ -20,6 +20,7 @@ document.body.appendChild(renderer.domElement)
 
 const pos = new Float32Array(N * 3), vel = new Float32Array(N * 3), tgt = new Float32Array(N * 3)
 const speed = new Float32Array(N), rnd = new Float32Array(N), wake = new Float32Array(N)
+const sand = new Float32Array(N) // 1 right after a grain is hit, fades to 0: while high, friction is strong and the pull home is weak
 for (let i = 0; i < N; i++) {
   rnd[i] = Math.random()
   for (let a = 0; a < 3; a++) pos[i * 3 + a] = (Math.random() - 0.5) * 16
@@ -101,7 +102,8 @@ document.querySelectorAll('[data-shape]').forEach((b) => (b.onclick = () => setS
 pane.addBinding(P, 'text').on('change', ({ value }) => { input.value = value; setShape('text') })
 pane.addBinding(P, 'shape', { options: { text: 'text', knot: 'knot', cube: 'cube', sphere: 'sphere' } }).on('change', ({ value, last }) => last !== false && morph(shapes[value]()))
 const phys = pane.addFolder({ title: 'Physics' })
-phys.addBinding(P, 'spring', { label: 'spring back', min: 4, max: 60 })
+phys.addBinding(P, 'spring', { label: 'pull to shape', min: 4, max: 60 })
+phys.addBinding(P, 'heal', { label: 'heal speed', min: 0.05, max: 2 })
 phys.addBinding(P, 'damping', { min: 0.5, max: 10 })
 phys.addBinding(P, 'force', { label: 'push force', min: 5, max: 120 })
 phys.addBinding(P, 'radius', { label: 'mouse radius', min: 0.2, max: 3 })
@@ -238,7 +240,10 @@ function step(dt) {
   for (let i = 0; i < N; i++) {
     const j = i * 3
     wake[i] = Math.min(1, wake[i] + dt * 0.9)
-    const k = wake[i] > 0 ? 6 + wake[i] * P.spring : 0 // spring strength ramps up after take-off
+    sand[i] = Math.max(0, sand[i] - dt * P.heal)
+    const sp = speed[i], g = sand[i]
+    // sand: a hit grain slides to a stop on friction, rests, then flows home slowly (pull grows as g fades), no bounce
+    const k = (wake[i] > 0 ? 6 + wake[i] * P.spring : 0) * (1 - g * (0.85 + 0.15 * Math.min(1, sp)))
     let vx = vel[j] + (tgt[j] - pos[j]) * k * dt
     let vy = vel[j + 1] + (tgt[j + 1] - pos[j + 1]) * k * dt
     let vz = vel[j + 2] + (tgt[j + 2] - pos[j + 2]) * k * dt
@@ -249,13 +254,15 @@ function step(dt) {
       const h = c.bb > 1e-8 ? Math.min(1, Math.max(0, (pax * c.dx + pay * c.dy) / c.bb)) : 0
       const dx = pax - c.dx * h, dy = pay - c.dy * h, d2 = dx * dx + dy * dy
       if (d2 < c.r * c.r) {
-        const d = Math.sqrt(d2) + 1e-4, push = 1 - d / c.r
+        const d = Math.sqrt(d2) + 1e-4, push = (1 - d / c.r) * (0.4 + 1.2 * rnd[i]) // each grain takes its own share
+        sand[i] = 1
         vx += (dx / d) * push * P.force * dt + c.vx * push * 0.25
         vy += (dy / d) * push * P.force * dt + c.vy * push * 0.25
         vz += c.flat ? (rnd[i] - 0.5) * push * 30 * dt : ((c.z - pos[j + 2]) * 6 * dt + c.vz * 0.25) * push
       }
     }
-    vx *= damp; vy *= damp; vz *= damp
+    const f = g > 0 ? damp * Math.exp(-g * 7 * dt) : damp
+    vx *= f; vy *= f; vz *= f
     vel[j] = vx; vel[j + 1] = vy; vel[j + 2] = vz
     pos[j] += vx * dt; pos[j + 1] += vy * dt; pos[j + 2] += vz * dt
     speed[i] = Math.sqrt(vx * vx + vy * vy + vz * vz)
