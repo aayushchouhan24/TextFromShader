@@ -1,11 +1,14 @@
 import './styles.css'
 import * as THREE from 'three'
+import { Pane } from 'tweakpane'
 import { MeshSurfaceSampler } from 'three/examples/jsm/math/MeshSurfaceSampler.js'
 
 // Every point has mass: a spring pulls it to its spot in the current shape (text, knot, cube, sphere),
 // and colliders shove it with their own speed, so a fast swipe throws points and a slow hand parts them.
 // Colliders are the mouse, or the 21 joints of your real hand from the webcam (MediaPipe Hand Landmarker).
 const N = 20000
+// Live settings (Tweakpane, top right)
+const P = { text: 'SHADER', shape: 'text', spring: 22, force: 40, radius: 0.9, damping: 3.2, handSize: 1, size: 1, cold: '#59bfff', hot: '#ff8040' }
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100)
@@ -26,7 +29,7 @@ geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.Dy
 geo.setAttribute('aSpeed', new THREE.BufferAttribute(speed, 1).setUsage(THREE.DynamicDrawUsage))
 geo.setAttribute('aRnd', new THREE.BufferAttribute(rnd, 1))
 
-const uniforms = { uSize: { value: renderer.getPixelRatio() } }
+const uniforms = { uSize: { value: renderer.getPixelRatio() }, uCold: { value: new THREE.Color(P.cold) }, uHot: { value: new THREE.Color(P.hot) } }
 const points = new THREE.Points(geo, new THREE.ShaderMaterial({
   uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   vertexShader: /* glsl */ `
@@ -40,11 +43,12 @@ const points = new THREE.Points(geo, new THREE.ShaderMaterial({
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: /* glsl */ `
+    uniform vec3 uCold, uHot;
     varying float vHeat;
     void main() {
       float d = length(gl_PointCoord - 0.5);
       if (d > 0.5) discard;
-      vec3 c = mix(vec3(0.35, 0.75, 1.0), vec3(1.0, 0.5, 0.25), vHeat);
+      vec3 c = mix(uCold, uHot, vHeat);
       gl_FragColor = vec4(c, smoothstep(0.5, 0.1, d) * (0.75 + vHeat * 0.25));
     }`,
 }))
@@ -90,8 +94,25 @@ const shapes = {
   knot: () => fromMesh(new THREE.Mesh(new THREE.TorusKnotGeometry(1, 0.32, 200, 32)), 7),
   cube: () => fromMesh(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)), 6),
 }
-input.addEventListener('input', () => morph(shapes.text()))
-document.querySelectorAll('[data-shape]').forEach((b) => (b.onclick = () => morph(shapes[b.dataset.shape]())))
+const pane = new Pane({ title: 'Text From Shader' })
+const setShape = (name) => { P.shape = name; pane.refresh(); morph(shapes[name]()) }
+input.addEventListener('input', () => { P.text = input.value; setShape('text') })
+document.querySelectorAll('[data-shape]').forEach((b) => (b.onclick = () => setShape(b.dataset.shape)))
+pane.addBinding(P, 'text').on('change', ({ value }) => { input.value = value; setShape('text') })
+pane.addBinding(P, 'shape', { options: { text: 'text', knot: 'knot', cube: 'cube', sphere: 'sphere' } }).on('change', ({ value, last }) => last !== false && morph(shapes[value]()))
+const phys = pane.addFolder({ title: 'Physics' })
+phys.addBinding(P, 'spring', { label: 'spring back', min: 4, max: 60 })
+phys.addBinding(P, 'damping', { min: 0.5, max: 10 })
+phys.addBinding(P, 'force', { label: 'push force', min: 5, max: 120 })
+phys.addBinding(P, 'radius', { label: 'mouse radius', min: 0.2, max: 3 })
+phys.addBinding(P, 'handSize', { label: 'hand thickness', min: 0.3, max: 3 })
+const look = pane.addFolder({ title: 'Look' })
+look.addBinding(P, 'size', { label: 'point size', min: 0.3, max: 3 }).on('change', ({ value }) => (uniforms.uSize.value = renderer.getPixelRatio() * value))
+look.addBinding(P, 'cold', { label: 'colour' }).on('change', ({ value }) => uniforms.uCold.value.set(value))
+look.addBinding(P, 'hot', { label: 'fast colour' }).on('change', ({ value }) => uniforms.uHot.value.set(value))
+const cam = pane.addFolder({ title: 'Webcam' })
+cam.addButton({ title: 'Use my hands' }).on('click', () => document.querySelector('#hand').click())
+cam.addButton({ title: 'Webcam background on/off' }).on('click', () => document.querySelector('#bg').click())
 morph(shapes.text())
 
 // World size of the z = 0 plane, to map screen and webcam coordinates onto it
@@ -180,7 +201,7 @@ btn.onclick = async () => {
           return { x, y, z, vx: v[0], vy: v[1], vz: v[2] }
         })
         joints2[hi] = cur
-        const finger = size * 0.22 * (size / st.ref), palm = size * 0.42 * (size / st.ref) // closer hand = thicker
+        const finger = size * 0.22 * (size / st.ref) * P.handSize, palm = size * 0.42 * (size / st.ref) * P.handSize // closer hand = thicker
         for (const [list, r] of [[BONES, finger], [PALM, palm]]) for (const [i, k] of list) {
           const A = cur[i], B = cur[k]
           caps.push({ ax: A.x, ay: A.y, bx: B.x, by: B.y, r, z: (A.z + B.z) / 2, vx: (A.vx + B.vx) / 2, vy: (A.vy + B.vy) / 2, vz: (A.vz + B.vz) / 2 })
@@ -203,7 +224,7 @@ function step(dt) {
   let cols = handCaps
   if (!cols.length && mouse.on) {
     const a = mousePrev || [mouse.x, mouse.y] // sweep from last step, so fast strokes stay continuous
-    cols = [{ ax: a[0], ay: a[1], bx: mouse.x, by: mouse.y, r: 0.9, z: 0, vx: mouse.vx, vy: mouse.vy, vz: 0, flat: true }]
+    cols = [{ ax: a[0], ay: a[1], bx: mouse.x, by: mouse.y, r: P.radius, z: 0, vx: mouse.vx, vy: mouse.vy, vz: 0, flat: true }]
   }
   mousePrev = mouse.on && !handCaps.length ? [mouse.x, mouse.y] : null
   // per capsule: segment vector and a bounding box to skip far points quickly
@@ -213,11 +234,11 @@ function step(dt) {
     minX = Math.min(minX, c.ax - c.r, c.bx - c.r); maxX = Math.max(maxX, c.ax + c.r, c.bx + c.r)
     minY = Math.min(minY, c.ay - c.r, c.by - c.r); maxY = Math.max(maxY, c.ay + c.r, c.by + c.r)
   }
-  const damp = Math.exp(-3.2 * dt)
+  const damp = Math.exp(-P.damping * dt)
   for (let i = 0; i < N; i++) {
     const j = i * 3
     wake[i] = Math.min(1, wake[i] + dt * 0.9)
-    const k = wake[i] > 0 ? 6 + wake[i] * 22 : 0 // spring strength ramps up after take-off
+    const k = wake[i] > 0 ? 6 + wake[i] * P.spring : 0 // spring strength ramps up after take-off
     let vx = vel[j] + (tgt[j] - pos[j]) * k * dt
     let vy = vel[j + 1] + (tgt[j + 1] - pos[j + 1]) * k * dt
     let vz = vel[j + 2] + (tgt[j + 2] - pos[j + 2]) * k * dt
@@ -229,8 +250,8 @@ function step(dt) {
       const dx = pax - c.dx * h, dy = pay - c.dy * h, d2 = dx * dx + dy * dy
       if (d2 < c.r * c.r) {
         const d = Math.sqrt(d2) + 1e-4, push = 1 - d / c.r
-        vx += (dx / d) * push * 40 * dt + c.vx * push * 0.25
-        vy += (dy / d) * push * 40 * dt + c.vy * push * 0.25
+        vx += (dx / d) * push * P.force * dt + c.vx * push * 0.25
+        vy += (dy / d) * push * P.force * dt + c.vy * push * 0.25
         vz += c.flat ? (rnd[i] - 0.5) * push * 30 * dt : ((c.z - pos[j + 2]) * 6 * dt + c.vz * 0.25) * push
       }
     }

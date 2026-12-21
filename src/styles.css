@@ -7,6 +7,8 @@ html, body { margin: 0; height: 100%; background: #05060a; overflow: hidden; fon
 .ui button:hover { background: #ffffff26; }
 .msg { position: fixed; top: 20px; width: 100%; text-align: center; color: #8fa3c7; margin: 0; pointer-events: none; }
 .ui button:disabled { opacity: .5; }
-#cam { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); filter: brightness(.45) saturate(.8); z-index: -1; display: none; }
+#cam { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); filter: brightness(.45) saturate(.8); z-index: 0; display: none; }
 .bg-on #cam { display: block; }
-canvas { position: relative; }
+canvas { position: relative; z-index: 1; }
+.ui, .msg { z-index: 2; }
+.tp-dfwv { z-index: 3; }
