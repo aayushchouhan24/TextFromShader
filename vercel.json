@@ -1,1 +1,1 @@
-{ "buildCommand": "npm run build", "outputDirectory": "dist" }
+{ "buildCommand": "npm run build && cp -r versions/. dist/ && sed -i 's#</body>#<script src=\"versions.js\"></script></body>#' dist/index.html", "outputDirectory": "dist" }
