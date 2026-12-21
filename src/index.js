@@ -6,9 +6,9 @@ import { MeshSurfaceSampler } from 'three/examples/jsm/math/MeshSurfaceSampler.j
 // Every point has mass: a spring pulls it to its spot in the current shape (text, knot, cube, sphere),
 // and colliders shove it with their own speed, so a fast swipe throws points and a slow hand parts them.
 // Colliders are the mouse, or the 21 joints of your real hand from the webcam (MediaPipe Hand Landmarker).
-const N = 20000
+let N = 20000 // point count, changed live from the panel (Look > points)
 // Live settings (Tweakpane, top right)
-const P = { text: 'SHADER', shape: 'text', feel: 'sand', flow: 1, heal: 0.35, spring: 22, force: 40, radius: 0.9, damping: 3.2, handSize: 1, size: 1, cold: '#59bfff', hot: '#ff8040' }
+const P = { text: 'SHADER', shape: 'text', feel: 'sand', flow: 1, heal: 0.35, spring: 22, force: 40, radius: 0.9, damping: 3.2, handSize: 1, size: 0.5, count: 20000, camBright: 0.45, camSat: 0.8, camContrast: 1, camBlur: 0, cold: '#59bfff', hot: '#ff8040' }
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100)
@@ -18,39 +18,53 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 renderer.setSize(innerWidth, innerHeight)
 document.body.appendChild(renderer.domElement)
 
-const pos = new Float32Array(N * 3), vel = new Float32Array(N * 3), tgt = new Float32Array(N * 3)
-const speed = new Float32Array(N), rnd = new Float32Array(N), wake = new Float32Array(N)
-const sand = new Float32Array(N) // 1 right after a grain is hit, fades to 0: while high, friction is strong and the pull home is weak
-for (let i = 0; i < N; i++) {
-  rnd[i] = Math.random()
-  for (let a = 0; a < 3; a++) pos[i * 3 + a] = (Math.random() - 0.5) * 16
-}
+let pos, vel, tgt, speed, rnd, wake
+let sand // 1 right after a grain is hit, fades to 0: while high, friction is strong and the pull home is weak
 const geo = new THREE.BufferGeometry()
-geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage))
-geo.setAttribute('aSpeed', new THREE.BufferAttribute(speed, 1).setUsage(THREE.DynamicDrawUsage))
-geo.setAttribute('aRnd', new THREE.BufferAttribute(rnd, 1))
+// (Re)allocate every per-point array for n points; points already on screen keep their place
+function allocate(n) {
+  const old = pos, oldN = N
+  N = n
+  pos = new Float32Array(N * 3); vel = new Float32Array(N * 3); tgt = new Float32Array(N * 3)
+  speed = new Float32Array(N); rnd = new Float32Array(N); wake = new Float32Array(N); sand = new Float32Array(N)
+  for (let i = 0; i < N; i++) {
+    rnd[i] = Math.random()
+    if (old && i < oldN) pos.set(old.subarray(i * 3, i * 3 + 3), i * 3)
+    else for (let a = 0; a < 3; a++) pos[i * 3 + a] = (Math.random() - 0.5) * 16
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage))
+  geo.setAttribute('aSpeed', new THREE.BufferAttribute(speed, 1).setUsage(THREE.DynamicDrawUsage))
+  geo.setAttribute('aRnd', new THREE.BufferAttribute(rnd, 1))
+}
+allocate(N)
 
-const uniforms = { uSize: { value: renderer.getPixelRatio() }, uCold: { value: new THREE.Color(P.cold) }, uHot: { value: new THREE.Color(P.hot) } }
+const uniforms = { uSize: { value: renderer.getPixelRatio() * P.size }, uCold: { value: new THREE.Color(P.cold) }, uHot: { value: new THREE.Color(P.hot) } }
 const points = new THREE.Points(geo, new THREE.ShaderMaterial({
   uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   vertexShader: /* glsl */ `
     uniform float uSize;
     attribute float aSpeed, aRnd;
-    varying float vHeat;
+    varying float vHeat, vPx;
     void main() {
       vHeat = clamp(aSpeed * 0.12, 0.0, 1.0);
       vec4 mv = modelViewMatrix * vec4(position, 1.0);
       gl_PointSize = uSize * (2.0 + aRnd * 2.0 + vHeat * 2.0) * (8.0 / -mv.z);
+      vPx = gl_PointSize;
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: /* glsl */ `
     uniform vec3 uCold, uHot;
-    varying float vHeat;
+    varying float vHeat, vPx;
     void main() {
       float d = length(gl_PointCoord - 0.5);
       if (d > 0.5) discard;
       vec3 c = mix(uCold, uHot, vHeat);
-      gl_FragColor = vec4(c, smoothstep(0.5, 0.1, d) * (0.75 + vHeat * 0.25));
+      // small points keep the old soft glow; big ones become crisp discs with a 1-pixel antialiased edge
+      float aa = max(1.0 / max(vPx, 1.0), 0.02);
+      float edge = 1.0 - smoothstep(0.5 - aa, 0.5, d);
+      float soft = smoothstep(0.5, 0.1, d);
+      float a = mix(soft, edge * (0.85 + 0.15 * soft), smoothstep(4.0, 12.0, vPx));
+      gl_FragColor = vec4(c, a * (0.75 + vHeat * 0.25));
     }`,
 }))
 scene.add(points)
@@ -115,12 +129,24 @@ phys.addBinding(P, 'force', { label: 'push force', min: 5, max: 120 })
 phys.addBinding(P, 'radius', { label: 'mouse radius', min: 0.2, max: 3 })
 phys.addBinding(P, 'handSize', { label: 'hand thickness', min: 0.3, max: 3 })
 const look = pane.addFolder({ title: 'Look' })
-look.addBinding(P, 'size', { label: 'point size', min: 0.3, max: 3 }).on('change', ({ value }) => (uniforms.uSize.value = renderer.getPixelRatio() * value))
+look.addBinding(P, 'count', { label: 'points', min: 2000, max: 100000, step: 1000 }).on('change', ({ value, last }) => {
+  if (!last) return // reallocate once the slider is released
+  allocate(value)
+  morph(shapes[P.shape]())
+})
+look.addBinding(P, 'size', { label: 'point size', min: 0.1, max: 3 }).on('change', ({ value }) => (uniforms.uSize.value = renderer.getPixelRatio() * value))
 look.addBinding(P, 'cold', { label: 'colour' }).on('change', ({ value }) => uniforms.uCold.value.set(value))
 look.addBinding(P, 'hot', { label: 'fast colour' }).on('change', ({ value }) => uniforms.uHot.value.set(value))
 const cam = pane.addFolder({ title: 'Webcam' })
 cam.addButton({ title: 'Use my hands' }).on('click', () => document.querySelector('#hand').click())
 cam.addButton({ title: 'Webcam background on/off' }).on('click', () => document.querySelector('#bg').click())
+// background look: CSS filters on the webcam video
+const camFilter = () => (document.querySelector('#cam').style.filter = `brightness(${P.camBright}) saturate(${P.camSat}) contrast(${P.camContrast}) blur(${P.camBlur}px)`)
+cam.addBinding(P, 'camBright', { label: 'brightness', min: 0, max: 1.5 }).on('change', camFilter)
+cam.addBinding(P, 'camSat', { label: 'saturation', min: 0, max: 2 }).on('change', camFilter)
+cam.addBinding(P, 'camContrast', { label: 'contrast', min: 0.3, max: 2 }).on('change', camFilter)
+cam.addBinding(P, 'camBlur', { label: 'blur', min: 0, max: 20 }).on('change', camFilter)
+camFilter()
 morph(shapes.text())
 
 // World size of the z = 0 plane, to map screen and webcam coordinates onto it
