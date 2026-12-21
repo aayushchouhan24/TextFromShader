@@ -3,13 +3,16 @@ import * as THREE from 'three'
 import { Pane } from 'tweakpane'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { MeshSurfaceSampler } from 'three/examples/jsm/math/MeshSurfaceSampler.js'
+import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js'
+import { FontLoader } from 'three/examples/jsm/loaders/FontLoader.js'
+import fontJson from 'three/examples/fonts/helvetiker_bold.typeface.json'
 
 // Every point has mass: a spring pulls it to its spot in the current shape (text, knot, cube, sphere),
 // and colliders shove it with their own speed, so a fast swipe throws points and a slow hand parts them.
 // Colliders are the mouse, or the 21 joints of your real hand from the webcam (MediaPipe Hand Landmarker).
 let N = 20000 // point count, changed live from the panel (Look > points)
 // Live settings (Tweakpane, top right)
-const P = { text: 'SHADER', shape: 'text', feel: 'sand', flow: 1, heal: 0.35, spring: 22, force: 40, radius: 0.9, damping: 3.2, handSize: 1, size: 0.5, count: 20000, camBright: 0.45, camSat: 0.8, camContrast: 1, camBlur: 0, depth: 1.6, autoRotate: false, cold: '#59bfff', hot: '#ff8040' }
+const P = { text: 'SHADER', shape: 'text', feel: 'sand', flow: 1, heal: 0.35, spring: 22, force: 40, radius: 0.9, damping: 3.2, handSize: 1, size: 0.5, count: 20000, camBright: 0.45, camSat: 0.8, camContrast: 1, camBlur: 0, depth: 1.2, autoRotate: false, cold: '#59bfff', hot: '#ff8040' }
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100)
@@ -19,7 +22,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 renderer.setSize(innerWidth, innerHeight)
 document.body.appendChild(renderer.domElement)
 
-let pos, vel, tgt, speed, rnd, wake
+let pos, vel, tgt, speed, rnd, wake, shade
 let sand // 1 right after a grain is hit, fades to 0: while high, friction is strong and the pull home is weak
 const geo = new THREE.BufferGeometry()
 // (Re)allocate every per-point array for n points; points already on screen keep their place
@@ -27,7 +30,7 @@ function allocate(n) {
   const old = pos, oldN = N
   N = n
   pos = new Float32Array(N * 3); vel = new Float32Array(N * 3); tgt = new Float32Array(N * 3)
-  speed = new Float32Array(N); rnd = new Float32Array(N); wake = new Float32Array(N); sand = new Float32Array(N)
+  speed = new Float32Array(N); rnd = new Float32Array(N); wake = new Float32Array(N); sand = new Float32Array(N); shade = new Float32Array(N).fill(1)
   for (let i = 0; i < N; i++) {
     rnd[i] = Math.random()
     if (old && i < oldN) pos.set(old.subarray(i * 3, i * 3 + 3), i * 3)
@@ -36,6 +39,7 @@ function allocate(n) {
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage))
   geo.setAttribute('aSpeed', new THREE.BufferAttribute(speed, 1).setUsage(THREE.DynamicDrawUsage))
   geo.setAttribute('aRnd', new THREE.BufferAttribute(rnd, 1))
+  geo.setAttribute('aShade', new THREE.BufferAttribute(shade, 1))
 }
 allocate(N)
 
@@ -44,9 +48,10 @@ const points = new THREE.Points(geo, new THREE.ShaderMaterial({
   uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   vertexShader: /* glsl */ `
     uniform float uSize;
-    attribute float aSpeed, aRnd;
-    varying float vHeat, vPx;
+    attribute float aSpeed, aRnd, aShade;
+    varying float vHeat, vPx, vShade;
     void main() {
+      vShade = aShade;
       vHeat = clamp(aSpeed * 0.12, 0.0, 1.0);
       vec4 mv = modelViewMatrix * vec4(position, 1.0);
       gl_PointSize = uSize * (2.0 + aRnd * 2.0 + vHeat * 2.0) * (8.0 / -mv.z);
@@ -55,11 +60,11 @@ const points = new THREE.Points(geo, new THREE.ShaderMaterial({
     }`,
   fragmentShader: /* glsl */ `
     uniform vec3 uCold, uHot;
-    varying float vHeat, vPx;
+    varying float vHeat, vPx, vShade;
     void main() {
       float d = length(gl_PointCoord - 0.5);
       if (d > 0.5) discard;
-      vec3 c = mix(uCold, uHot, vHeat);
+      vec3 c = mix(uCold, uHot, vHeat) * mix(vShade, 1.0, vHeat); // 3D text: lit by surface facing; fast points glow fully
       // small points keep the old soft glow; big ones become crisp discs with a 1-pixel antialiased edge
       float aa = max(1.0 / max(vPx, 1.0), 0.02);
       float edge = 1.0 - smoothstep(0.5 - aa, 0.5, d);
@@ -101,14 +106,38 @@ function text(str, depth = 0) {
   }
   return out
 }
+// 3D text: real extruded letters (bevelled), points sampled on the surface and lit by which way it faces
+const font = new FontLoader().parse(fontJson)
+const LIGHT = new THREE.Vector3(-0.35, 0.5, 0.8).normalize()
+function text3d(str, depth) {
+  const g = new TextGeometry(str, { font, size: 1, height: 1, curveSegments: 8, bevelEnabled: true, bevelThickness: 0.06, bevelSize: 0.035, bevelSegments: 3 })
+  g.computeBoundingBox()
+  const b = g.boundingBox, sz = b.getSize(new THREE.Vector3())
+  if (!sz.x) return sphere()
+  const s = Math.min(8.3 / sz.x, 2.6 / sz.y)
+  g.translate(...b.getCenter(new THREE.Vector3()).negate().toArray())
+  g.scale(s, s, depth / sz.z)
+  const sampler = new MeshSurfaceSampler(new THREE.Mesh(g)).build(), v = new THREE.Vector3(), n = new THREE.Vector3()
+  const out = new Float32Array(N * 3), sh = new Float32Array(N)
+  for (let i = 0; i < N; i++) {
+    sampler.sample(v, n)
+    v.toArray(out, i * 3)
+    sh[i] = 0.28 + 0.72 * Math.max(0, n.normalize().dot(LIGHT)) // sides and back fall into shadow
+  }
+  g.dispose()
+  out.shade = sh
+  return out
+}
 function morph(target) {
   tgt.set(target)
+  if (target.shade) shade.set(target.shade); else shade.fill(1)
+  geo.attributes.aShade.needsUpdate = true
   for (let i = 0; i < N; i++) wake[i] = -rnd[i] * 0.8 // staggered take-off
 }
 
 const input = document.querySelector('#txt')
 const shapes = {
-  text: () => text(input.value || 'SHADER'), text3d: () => text(input.value || 'SHADER', P.depth), sphere,
+  text: () => text(input.value || 'SHADER'), text3d: () => text3d(input.value || 'SHADER', P.depth), sphere,
   knot: () => fromMesh(new THREE.Mesh(new THREE.TorusKnotGeometry(1, 0.32, 200, 32)), 7),
   cube: () => fromMesh(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)), 6),
 }
